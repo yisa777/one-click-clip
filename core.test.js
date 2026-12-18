@@ -137,8 +137,72 @@ test('字幕支持模板样式、极端比例和字号，并校验输入', funct
   assert.throws(() => core.captionLayout({ width: 1080, height: 1920 }, null), TypeError);
 });
 
+test('链接类型覆盖所有扩展名、大小写、首尾空白和查询片段', function () {
+  const extensions = {
+    image: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp', 'svg'],
+    video: ['mp4', 'webm', 'mov', 'm4v'],
+    audio: ['mp3', 'm4a', 'wav', 'ogg', 'flac', 'aac']
+  };
+  for (const [type, names] of Object.entries(extensions)) {
+    for (const name of names) {
+      assert.equal(core.classifyLink('http://example.com/file.' + name), type);
+      assert.equal(core.classifyLink(' \tHTTPS://example.com/file.' + name.toUpperCase() +
+        '?download=1&file=other.txt#preview.mp4\n'), type);
+    }
+  }
+});
+
+test('链接类型拒绝非HTTP、无效URL、非字符串及无支持扩展名的路径', function () {
+  for (const value of [null, undefined, 42, true, {}, [], new URL('https://example.com/a.jpg'),
+    '', '   ', 'not a URL', 'https://', 'https://exa mple.com/a.jpg',
+    'https://[invalid]/a.mp4', 'https://example.com:99999/a.mp3',
+    '/relative/a.jpg', '//example.com/a.jpg', 'ftp://example.com/a.jpg',
+    'file:///tmp/a.mp4', 'data:image/png;base64,AAAA', 'javascript:alert(1)',
+    'https://example.com', 'https://example.com/download?file=a.jpg#b.mp4',
+    'https://example.jpg', 'https://example.com/a.jpg/',
+    'https://example.com/a.jpg/other', 'https://example.com/a.jpg.exe',
+    'https://example.com/a.txt', 'https://example.com/a.']) {
+    assert.equal(core.classifyLink(value), null);
+  }
+});
+
+test('链接列表按空白分隔、保序去重并保留原始URL和未知类型链接', function () {
+  const first = 'https://example.com/a.JPG?x=1#preview';
+  const second = 'http://example.com/watch';
+  const third = 'HTTPS://example.com/file.txt';
+  assert.deepEqual(core.parseLinkList(' \n' + first + '\r\n' + second + '\t' + first +
+    '  ' + third + '\u3000' + second + '\n'), [first, second, third]);
+  assert.deepEqual(core.parseLinkList('https://example.com https://example.com/'),
+    ['https://example.com', 'https://example.com/']);
+});
+
+test('链接列表过滤非HTTP、无效URL、空内容和非字符串输入', function () {
+  for (const value of [null, undefined, 42, true, {}, [], '', ' \t\r\n']) {
+    assert.deepEqual(core.parseLinkList(value), []);
+  }
+  assert.deepEqual(core.parseLinkList('说明 ftp://example.com/a.jpg file:///tmp/a.mp4 ' +
+    'javascript:alert(1) data:image/png;base64,AAAA //example.com /relative ' +
+    'https:// https://[invalid]/a.mp4 https://example.com:99999/a.mp3 ' +
+    'http://example.com/good.mp3'), ['http://example.com/good.mp3']);
+});
+
+test('分享文案提取紧贴的HTTP链接，去掉尾部中文标点并去重', function () {
+  const image = 'https://example.com/photo.jpg?size=large#preview';
+  const video = 'http://example.com/video.mp4';
+  const audio = 'HTTPS://example.com/audio.MP3';
+  assert.deepEqual(core.parseLinkList('分享图片：' + image + '，。；、）】》\n' +
+    '【视频：' + video + '】 快来听：' + audio + '！\n' +
+    '再次分享：' + image + '。 无效链接：https://'), [image, video, audio]);
+  for (const punctuation of ['，', '。', '；', '、', '）', '】', '》', '！', '？',
+    '：', '〉', '」', '』', '〕', '｝', '”', '’', '…']) {
+    assert.deepEqual(core.parseLinkList('分享：' + image + punctuation), [image]);
+  }
+  assert.deepEqual(core.parseLinkList('链接：https://example.com/中文.png?name=你好&next=1#图'),
+    ['https://example.com/中文.png?name=你好&next=1#图']);
+});
+
 test('普通浏览器脚本导出与CommonJS一致，无需DOM和第三方依赖', function () {
-  const context = vm.createContext({});
+  const context = vm.createContext({ URL: URL });
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'core.js'), 'utf8'), context);
   const browser = context.OneClickClipCore;
   assert.deepEqual(Object.keys(browser).sort(), Object.keys(core).sort());
@@ -148,7 +212,12 @@ test('普通浏览器脚本导出与CommonJS一致，无需DOM和第三方依赖
   assert.equal(browser.transitionProgress(2.5, 2, 3), 0.5);
   assert.equal(JSON.stringify(browser.captionLayout(browser.TEMPLATES[0], '你好')),
     JSON.stringify(core.captionLayout(core.TEMPLATES[0], '你好')));
-  assert.deepEqual(Object.keys(context), ['OneClickClipCore']);
+  assert.equal(browser.classifyLink('https://example.com/a.PNG?x=1#preview'), 'image');
+  assert.equal(browser.classifyLink('ftp://example.com/a.mp4'), null);
+  assert.equal(JSON.stringify(browser.parseLinkList(
+    '分享：https://example.com/a.png。 https://example.com/a.png http://example.com/watch')),
+    JSON.stringify(['https://example.com/a.png', 'http://example.com/watch']));
+  assert.deepEqual(Object.keys(context), ['URL', 'OneClickClipCore']);
 });
 
 console.log('全部通过，共 ' + passed + ' 组测试。');

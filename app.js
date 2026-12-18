@@ -5,7 +5,8 @@
     const core = window.OneClickClipCore;
     const ids = ['templates', 'dropZone', 'imageInput', 'imageList',
       'imageItemTemplate', 'musicInput', 'transitionSelect', 'demoBtn',
-      'previewBtn', 'exportBtn', 'stage', 'exportProgress', 'downloadLink', 'status'];
+      'linkInput', 'linkImportBtn', 'previewBtn', 'exportBtn', 'stage',
+      'exportProgress', 'downloadLink', 'status'];
     const ui = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
     if (ids.some(id => !ui[id])) return;
     const say = message => { ui.status.textContent = message; };
@@ -57,6 +58,7 @@
         .forEach(element => { element.disabled = busy; });
       [ui.imageInput, ui.musicInput, ui.transitionSelect, ui.demoBtn, removeMusic]
         .forEach(element => { element.disabled = busy; });
+      [ui.linkInput, ui.linkImportBtn].forEach(element => { element.disabled = busy; });
       ui.previewBtn.disabled = busy || items.length === 0;
       ui.exportBtn.disabled = busy || items.length === 0;
       ui.previewBtn.textContent = preview ? '■ 停止预览' : '▶ 预览短片';
@@ -208,6 +210,108 @@
         };
         image.src = url;
       });
+    }
+
+    function videoFirstFrame(blob) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob);
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        let settled = false;
+        const timer = setTimeout(() => finish(new Error('视频读取超时')), 15000);
+        function finish(error, result) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          video.removeEventListener('loadeddata', onFrame);
+          video.removeEventListener('error', onError);
+          video.removeAttribute('src');
+          video.load();
+          URL.revokeObjectURL(url);
+          if (error) reject(error); else resolve(result);
+        }
+        function onError() { finish(new Error('视频无法解码')); }
+        function onFrame() {
+          if (!video.videoWidth || !video.videoHeight) {
+            finish(new Error('视频没有可读取的画面'));
+            return;
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          const paint = canvas.getContext('2d');
+          if (!paint) { finish(new Error('浏览器无法读取视频画面')); return; }
+          try {
+            paint.drawImage(video, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob(imageBlob => imageBlob
+              ? finish(null, imageBlob)
+              : finish(new Error('视频首帧转图片失败')), 'image/png');
+          } catch (_) { finish(new Error('视频首帧读取失败')); }
+        }
+        video.addEventListener('loadeddata', onFrame, { once: true });
+        video.addEventListener('error', onError, { once: true });
+        video.src = url;
+        video.load();
+      });
+    }
+
+    function fileNameFromUrl(link, fallback) {
+      try {
+        const segment = new URL(link).pathname.split('/').filter(Boolean).pop();
+        return segment ? decodeURIComponent(segment) : fallback;
+      } catch (_) { return fallback; }
+    }
+
+    function setMusic(file) {
+      musicFile = file;
+      musicCache = null;
+      removeMusic.hidden = false;
+      if (musicHelp) musicHelp.textContent = `已选择：${file.name}。音乐较短时自动循环。`;
+    }
+
+    async function importLinks() {
+      if (importing || exporting) return;
+      const links = core.parseLinkList(ui.linkInput.value);
+      if (!links.length) { say('请先粘贴链接，再点击导入。'); return; }
+      stopPreview();
+      importing = true;
+      controls();
+      say(`正在导入 ${links.length} 个链接…`);
+      let added = 0;
+      let failed = 0;
+      let nonDirect = 0;
+      try {
+        for (const link of links) {
+          try {
+            const kind = core.classifyLink(link);
+            if (!kind) { failed++; nonDirect++; continue; }
+            const response = await fetch(link, { credentials: 'omit' });
+            if (!response.ok) throw new Error('下载失败');
+            const blob = await response.blob();
+            if (!blob.size) throw new Error('内容为空');
+            const name = fileNameFromUrl(link, kind === 'audio' ? '背景音乐' : `链接素材.${kind}`);
+            if (kind === 'image') {
+              items.push(await loadImage(blob, name));
+            } else if (kind === 'video') {
+              const frameBlob = await videoFirstFrame(blob);
+              items.push(await loadImage(frameBlob, `${name}（首帧）`));
+            } else if (kind === 'audio') {
+              setMusic(new File([blob], name, { type: blob.type || 'audio/mpeg' }));
+            }
+            added++;
+          } catch (_) { failed++; }
+        }
+        if (!failed) ui.linkInput.value = '';
+        const summary = `链接导入完成：成功 ${added} 个，失败 ${failed} 个。`;
+        say(summary + (failed
+          ? `${nonDirect ? `其中 ${nonDirect} 个不是支持的媒体直链。` : ''} 这个链接浏览器抓不到，请先下载到本地再拖进来。失败的链接已保留，方便重试。`
+          : '导入内容已在本机处理。'));
+      } finally {
+        importing = false;
+        renderList();
+        edited();
+      }
     }
 
     async function importImages(makeEntries) {
@@ -566,6 +670,7 @@
     // 拖出投放区时也阻止浏览器直接打开本地文件。
     ['dragover', 'drop'].forEach(name => window.addEventListener(name, event => { event.preventDefault(); }));
     ui.demoBtn.addEventListener('click', () => importImages(demoEntries));
+    ui.linkImportBtn.addEventListener('click', importLinks);
     ui.transitionSelect.addEventListener('change', () => {
       if (importing || exporting) return;
       frame.transition = ui.transitionSelect.value;
@@ -576,10 +681,7 @@
       if (importing || exporting) return;
       const selected = ui.musicInput.files[0];
       if (!selected) return;
-      musicFile = selected;
-      musicCache = null;
-      removeMusic.hidden = false;
-      if (musicHelp) musicHelp.textContent = `已选择：${selected.name}。音乐较短时自动循环。`;
+      setMusic(selected);
       edited();
       say(`已选择音乐「${selected.name}」，预览和导出时会加入。`);
     });

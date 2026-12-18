@@ -76,6 +76,12 @@
             </label>
             <input id="imageInput" class="visually-hidden" type="file" multiple accept="image/*" aria-describedby="image-help">
           </div>
+          <div class="link-import">
+            <label for="linkInput">从链接导入素材</label>
+            <textarea id="linkInput" rows="4" placeholder="粘贴图片、视频或音频直链；一行一个，也可以粘贴整段分享文案" aria-describedby="link-help"></textarea>
+            <button id="linkImportBtn" class="button button-secondary" type="button">导入链接</button>
+            <p id="link-help" class="helper">支持常见图片、视频和音频直链；网页分享页链接无法直接导入。</p>
+          </div>
           <div class="image-list-heading"><h3>照片与字幕</h3><span class="helper">字幕可以不填</span></div>
           <div id="imageList" class="image-list" aria-label="已选照片与字幕"></div>
           <p class="image-empty helper">还没有照片，添加后会在这里显示缩略图和字幕输入框。</p>
@@ -90,6 +96,10 @@
             </div>
           </template>
           <div class="demo-row"><span class="helper">还没想好用哪些照片？</span><button id="demoBtn" class="button button-secondary" type="button">用示例图试一试</button></div>
+          <aside class="source-note" aria-labelledby="source-title">
+            <h3 id="source-title">素材从哪来</h3>
+            <p>抖音、B站等平台的分享链接网页里解析不了，可以先用开源的链接解析下载器 <a href="https://github.com/MoyerZhang-Claude/link-downloader" target="_blank" rel="noopener">LinkDownloader</a> 把视频图片下好，再拖进来一键成片。</p>
+          </aside>
         </section>
 
         <section class="panel" aria-labelledby="settings-title">

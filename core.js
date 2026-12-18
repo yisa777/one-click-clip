@@ -31,6 +31,43 @@
     return Object.freeze(template);
   }));
 
+  function parseHttpUrl(value) {
+    if (typeof value !== 'string') return null;
+    try {
+      const url = new URL(value.trim());
+      return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function classifyLink(url) {
+    const parsed = parseHttpUrl(url);
+    if (!parsed) return null;
+    const pathname = parsed.pathname.toLowerCase();
+    if (/\.(jpg|jpeg|png|webp|gif|avif|bmp|svg)$/.test(pathname)) return 'image';
+    if (/\.(mp4|webm|mov|m4v)$/.test(pathname)) return 'video';
+    if (/\.(mp3|m4a|wav|ogg|flac|aac)$/.test(pathname)) return 'audio';
+    return null;
+  }
+
+  function parseLinkList(text) {
+    if (typeof text !== 'string') return [];
+    const links = [];
+    const seen = new Set();
+    for (const part of text.split(/\s+/)) {
+      const start = part.search(/https?:\/\//i);
+      // 分享文案可紧贴链接；去掉尾部中文标点后保留原始链接字符串。
+      const link = (start < 0 ? part : part.slice(start)).trim()
+        .replace(/[，。；、！？：）】》〉」』〕｝”’…]+$/u, '');
+      if (parseHttpUrl(link) && !seen.has(link)) {
+        seen.add(link);
+        links.push(link);
+      }
+    }
+    return links;
+  }
+
   function finite(value, name) {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
       throw new TypeError(name + '必须是有限数字');
@@ -120,5 +157,5 @@
 
   return Object.freeze({ TEMPLATES: TEMPLATES, TRANSITIONS: TRANSITIONS,
     buildTimeline: buildTimeline, transitionProgress: transitionProgress,
-    captionLayout: captionLayout });
+    captionLayout: captionLayout, classifyLink: classifyLink, parseLinkList: parseLinkList });
 });
