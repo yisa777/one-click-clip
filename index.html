@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>一键成片 · 图片+音乐段落 → 竖屏视频</title>
+<meta name="description" content="打开网页就能用：拖入图片和一首歌，填起止秒数，一键导出竖屏视频。素材不上传，全部在浏览器本地处理。">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>一键成片</h1>
+  <p>就是为小白和图省事的人做的：不用学剪辑、不用注册、不用装软件。拖几张图、选一段音乐、填起止秒数，一键出竖屏视频。素材不上传，全部在你自己的浏览器里处理。</p>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>1. 图片</h2>
+    <div id="drop" class="drop">
+      把图片拖到这里，或<label class="link">点这里选择<input id="imgInput" type="file" accept="image/*" multiple hidden></label>
+      <div class="hint">顺序就是播放顺序；没有图片想先试试？<button id="sampleBtn" type="button">用示例图</button></div>
+    </div>
+    <ul id="thumbs" class="thumbs"></ul>
+
+    <h2>2. 音乐（可选）</h2>
+    <label class="link">选择音频文件<input id="audioInput" type="file" accept="audio/*" hidden></label>
+    <span id="audioName" class="hint">还没选，不选就是静默视频</span>
+    <div class="row">
+      <label>从第 <input id="startSec" type="number" min="0" step="0.1" value="0"> 秒</label>
+      <label>到第 <input id="endSec" type="number" min="0" step="0.1" value="0"> 秒</label>
+      <span class="hint">填 0 表示用到结尾；这段时间会均分给每张图</span>
+    </div>
+    <div class="row" id="perRow">
+      <label>没音乐时，每张图停留 <input id="perSec" type="number" min="1" step="0.5" value="5"> 秒</label>
+    </div>
+
+    <h2>3. 效果</h2>
+    <div class="row">
+      <label>画幅
+        <select id="sizeSel">
+          <option value="1080x1920" selected>竖屏 1080×1920</option>
+          <option value="1080x1080">方形 1080×1080</option>
+          <option value="1920x1080">横屏 1920×1080</option>
+        </select>
+      </label>
+      <label>淡化 <input id="fadeSec" type="number" min="0" step="0.1" value="1"> 秒</label>
+      <label><input id="zoomChk" type="checkbox" checked> 图片缓推</label>
+    </div>
+    <div class="row">
+      <label>标题字（可选，留空不加）<input id="titleText" type="text" placeholder="比如：旷野中唯一的力量"></label>
+    </div>
+
+    <h2>4. 预览与导出</h2>
+    <div class="row">
+      <button id="previewBtn" type="button">▶ 预览</button>
+      <button id="exportBtn" type="button" class="primary">⬇ 一键导出视频</button>
+      <span id="status" class="hint"></span>
+    </div>
+    <progress id="progress" value="0" max="1" hidden></progress>
+    <p class="hint">导出是实时渲染：35 秒的视频大约要等 35 秒。Chrome 可直接导出 MP4，其他浏览器可能导出 WebM，页面会如实告诉你。</p>
+    <p id="downloadWrap"></p>
+  </section>
+
+  <section class="stage">
+    <canvas id="canvas" width="1080" height="1920"></canvas>
+  </section>
+</main>
+
+<footer>开源小工具 · 素材不出本机 · <span id="mimeInfo"></span></footer>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
