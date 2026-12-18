@@ -1,210 +1,618 @@
-'use strict';
-/*
- * 一键成片 — 为小白和图省事的人做的网页剪辑小工具。
- * 拖图片 + 选一段音乐 + 填起止秒数 → 导出竖屏视频。
- * 全部在浏览器本地处理，素材不上传。
- */
-const $ = id => document.getElementById(id);
-const canvas = $('canvas');
-const ctx = canvas.getContext('2d');
+(function () {
+  'use strict';
 
-let images = [];        // {img, url, name}
-let audioFile = null;
-let audioEl = null;
-let audioCtx = null, gainNode = null, streamDest = null;
-let playing = false, rafId = null;
+  function init() {
+    const core = window.OneClickClipCore;
+    const ids = ['templates', 'dropZone', 'imageInput', 'imageList',
+      'imageItemTemplate', 'musicInput', 'transitionSelect', 'demoBtn',
+      'previewBtn', 'exportBtn', 'stage', 'exportProgress', 'downloadLink', 'status'];
+    const ui = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
+    if (ids.some(id => !ui[id])) return;
+    const say = message => { ui.status.textContent = message; };
+    const ctx = ui.stage.getContext('2d');
+    if (!core || !ctx) {
+      say('无法初始化编辑器，请确认 core.js 已加载且浏览器支持 Canvas。');
+      ui.previewBtn.disabled = ui.exportBtn.disabled = true;
+      return;
+    }
 
-const mime = window.MediaRecorder
-  ? ClipCore.pickMimeType(m => MediaRecorder.isTypeSupported(m))
-  : null;
-$('mimeInfo').textContent = mime
-  ? '当前浏览器可导出 ' + (mime.includes('mp4') ? 'MP4' : 'WebM')
-  : '当前浏览器不支持导出，请用 Chrome 打开';
+    const FPS = 30;
+    const items = [];
+    let nextId = 0;
+    let frame;
+    let timeline = [];
+    let total = 0;
+    let currentTime = 0;
+    let importing = false;
+    let exporting = false;
+    let preview = null;
+    let recording = null;
+    let downloadURL = null;
+    let musicFile = null;
+    let audioContext = null;
+    let musicCache = null;
+    const previewHelp = document.getElementById('preview-help');
+    const musicHelp = document.getElementById('music-help');
+    const emptyHint = document.querySelector('.image-empty');
+    const formatTag = document.querySelector('.format-tag');
+    const removeMusic = document.createElement('button');
+    removeMusic.type = 'button';
+    removeMusic.className = 'button button-secondary';
+    removeMusic.textContent = '移除音乐';
+    removeMusic.hidden = true;
+    ui.musicInput.insertAdjacentElement('afterend', removeMusic);
 
-/* ---------- 图片 ---------- */
-function addImageFiles(files) {
-  [...files].filter(f => f.type.startsWith('image/')).forEach(file => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => { images.push({ img, url, name: file.name }); renderThumbs(); drawFrame(0); };
-    img.src = url;
-  });
-}
-function renderThumbs() {
-  $('thumbs').innerHTML = images.map((it, i) =>
-    `<li><img src="${it.url}" alt=""><button data-del="${i}" title="删掉这张">×</button>${i + 1}. ${it.name.slice(0, 10)}</li>`
-  ).join('');
-  document.querySelectorAll('[data-del]').forEach(btn =>
-    btn.onclick = () => { images.splice(+btn.dataset.del, 1); renderThumbs(); drawFrame(0); });
-}
-$('imgInput').onchange = e => addImageFiles(e.target.files);
-const drop = $('drop');
-['dragover', 'dragleave', 'drop'].forEach(ev =>
-  drop.addEventListener(ev, e => {
-    e.preventDefault();
-    drop.classList.toggle('over', ev === 'dragover');
-    if (ev === 'drop') addImageFiles(e.dataTransfer.files);
-  }));
+    function clearDownload() {
+      ui.downloadLink.hidden = true;
+      ui.downloadLink.removeAttribute('href');
+      if (downloadURL) URL.revokeObjectURL(downloadURL);
+      downloadURL = null;
+      ui.exportProgress.value = 0;
+      ui.exportProgress.textContent = '0%';
+    }
 
-// 示例图：没有素材也能先试，渐变图当占位
-$('sampleBtn').onclick = () => {
-  const palettes = [['#2e4a3a', '#d9b96a'], ['#31435f', '#e8e2d2'], ['#5b3a2e', '#e6c39a'],
-                    ['#3a2e4a', '#c9b8e6'], ['#20302a', '#f2e7c9']];
-  palettes.forEach(([a, b], i) => {
-    const c = document.createElement('canvas'); c.width = 1080; c.height = 1920;
-    const g = c.getContext('2d');
-    const grad = g.createLinearGradient(0, 0, 0, 1920);
-    grad.addColorStop(0, a); grad.addColorStop(1, b);
-    g.fillStyle = grad; g.fillRect(0, 0, 1080, 1920);
-    g.fillStyle = 'rgba(255,255,255,.85)';
-    g.font = '120px system-ui'; g.textAlign = 'center';
-    g.fillText(String(i + 1), 540, 1000);
-    const img = new Image();
-    img.onload = () => { images.push({ img, url: c.toDataURL(), name: '示例图' + (i + 1) }); renderThumbs(); drawFrame(0); };
-    img.src = c.toDataURL();
-  });
-};
+    function controls() {
+      const busy = importing || exporting;
+      document.querySelectorAll('#templates button, #imageList input, #imageList button')
+        .forEach(element => { element.disabled = busy; });
+      [ui.imageInput, ui.musicInput, ui.transitionSelect, ui.demoBtn, removeMusic]
+        .forEach(element => { element.disabled = busy; });
+      ui.previewBtn.disabled = busy || items.length === 0;
+      ui.exportBtn.disabled = busy || items.length === 0;
+      ui.previewBtn.textContent = preview ? '■ 停止预览' : '▶ 预览短片';
+      ui.exportBtn.textContent = exporting ? '正在导出…' : '↓ 导出视频';
+      ui.dropZone.setAttribute('aria-disabled', String(busy));
+      ui.stage.setAttribute('aria-busy', String(exporting));
+      if (emptyHint) emptyHint.hidden = items.length > 0;
+    }
 
-/* ---------- 音乐 ---------- */
-$('audioInput').onchange = e => {
-  audioFile = e.target.files[0] || null;
-  $('audioName').textContent = audioFile ? audioFile.name : '还没选，不选就是静默视频';
-  if (audioFile) {
-    audioEl = new Audio(URL.createObjectURL(audioFile));
-    audioEl.preload = 'metadata';
-    audioEl.onloadedmetadata = () => {
-      $('endSec').value = audioEl.duration.toFixed(1);
-      setStatus('音乐总长 ' + ClipCore.formatTime(audioEl.duration) + '，改起止秒数就能截段。');
-    };
+    function rebuildTimeline() {
+      timeline = core.buildTimeline(items.length, frame.duration, Math.min(0.7, frame.duration / 2));
+      total = timeline.length ? timeline[timeline.length - 1].end : 0;
+      if (previewHelp) {
+        previewHelp.textContent = `${frame.name} · 每图 ${frame.duration} 秒 · ` +
+          `${items.length} 张照片 · 总时长 ${total.toFixed(1)} 秒`;
+      }
+    }
+
+    function stopSource(source) {
+      if (!source) return;
+      try { source.stop(); } catch (_) { /* 已结束的音源无需再次停止。 */ }
+      source.disconnect();
+    }
+
+    function stopPreview() {
+      if (!preview) return;
+      cancelAnimationFrame(preview.raf);
+      stopSource(preview.source);
+      preview = null;
+      controls();
+    }
+
+    function edited() {
+      stopPreview();
+      clearDownload();
+      rebuildTimeline();
+      drawFrame(0);
+      controls();
+    }
+
+    function generateTemplates() {
+      const existing = new Map(Array.from(ui.templates.querySelectorAll('[data-template]'))
+        .map(button => [button.dataset.template, button]));
+      const fragment = document.createDocumentFragment();
+      core.TEMPLATES.forEach(template => {
+        const original = existing.get(template.id);
+        const button = original ? original.cloneNode(true) : document.createElement('button');
+        button.type = 'button';
+        button.className = 'template-btn';
+        button.dataset.template = template.id;
+        button.setAttribute('aria-pressed', 'false');
+        if (!original) {
+          const art = document.createElement('span');
+          art.className = `template-art art-${template.id}`;
+          art.setAttribute('aria-hidden', 'true');
+          const name = document.createElement('strong');
+          name.textContent = template.name;
+          button.append(art, name);
+        }
+        button.addEventListener('click', () => applyTemplate(template));
+        fragment.append(button);
+      });
+      ui.templates.replaceChildren(fragment);
+      ui.transitionSelect.replaceChildren(...core.TRANSITIONS.map(name => {
+        const option = document.createElement('option');
+        option.value = option.textContent = name;
+        return option;
+      }));
+    }
+
+    function applyTemplate(template, announce = true) {
+      if (importing || exporting) return;
+      frame = { ...template, captionStyle: { ...template.captionStyle } };
+      ui.transitionSelect.value = frame.transition;
+      ui.stage.width = frame.width;
+      ui.stage.height = frame.height;
+      ui.stage.style.aspectRatio = `${frame.width} / ${frame.height}`;
+      ui.stage.setAttribute('aria-label', `${template.name}短片预览画面`);
+      const gcd = (a, b) => b ? gcd(b, a % b) : a;
+      const divisor = gcd(frame.width, frame.height);
+      if (formatTag) {
+        formatTag.textContent = `${frame.width / divisor}:${frame.height / divisor} ` +
+          (frame.height > frame.width ? '竖屏' : frame.height < frame.width ? '横屏' : '方形');
+      }
+      ui.templates.querySelectorAll('[data-template]').forEach(button => {
+        const selected = button.dataset.template === template.id;
+        button.classList.toggle('selected', selected);
+        button.setAttribute('aria-pressed', String(selected));
+      });
+      edited();
+      if (announce) say(`已应用「${frame.name}」的画幅、转场、每图时长和字幕样式。`);
+    }
+
+    function renderList() {
+      const fragment = document.createDocumentFragment();
+      items.forEach((item, index) => {
+        const row = ui.imageItemTemplate.content.firstElementChild.cloneNode(true);
+        const thumbnail = row.querySelector('img');
+        thumbnail.src = item.url;
+        thumbnail.alt = `第 ${index + 1} 张：${item.name}`;
+        const input = row.querySelector('.caption-input');
+        input.id = `caption-${item.id}`;
+        input.value = item.caption;
+        row.querySelector('label').htmlFor = input.id;
+        input.addEventListener('input', () => {
+          if (exporting || importing) return;
+          item.caption = input.value;
+          stopPreview();
+          clearDownload();
+          drawFrame(currentTime);
+        });
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'button button-secondary remove-image';
+        remove.textContent = '删除';
+        remove.setAttribute('aria-label', `删除第 ${index + 1} 张照片：${item.name}`);
+        remove.addEventListener('click', () => {
+          if (exporting || importing) return;
+          stopPreview();
+          items.splice(items.indexOf(item), 1);
+          URL.revokeObjectURL(item.url);
+          renderList();
+          edited();
+          const buttons = ui.imageList.querySelectorAll('.remove-image');
+          (buttons[Math.min(index, buttons.length - 1)] || ui.demoBtn).focus();
+          say(`已删除照片，剩余 ${items.length} 张。`);
+        });
+        row.append(remove);
+        fragment.append(row);
+      });
+      ui.imageList.replaceChildren(fragment);
+    }
+
+    function loadImage(blob, name, caption = '') {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob);
+        const image = new Image();
+        image.onload = () => {
+          if (!image.naturalWidth || !image.naturalHeight) {
+            URL.revokeObjectURL(url);
+            reject(new Error('图片尺寸无效'));
+            return;
+          }
+          resolve({ id: ++nextId, image, url, name, caption });
+        };
+        image.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error('图片无法解码'));
+        };
+        image.src = url;
+      });
+    }
+
+    async function importImages(makeEntries) {
+      if (importing || exporting) return;
+      stopPreview();
+      importing = true;
+      controls();
+      say('正在本地读取图片…');
+      let added = 0;
+      let skipped = 0;
+      try {
+        const entries = await makeEntries();
+        // 顺序解码，保持选择顺序并避免同时解码大量原图。
+        for (const entry of entries) {
+          try {
+            items.push(await loadImage(entry.blob, entry.name, entry.caption));
+            added++;
+          } catch (_) { skipped++; }
+        }
+        say(`已添加 ${added} 张照片。` + (skipped ? `另有 ${skipped} 个文件无法作为图片读取，已跳过。` : '可填写字幕或直接预览。'));
+      } catch (error) {
+        say(`添加图片失败：${error.message}`);
+      } finally {
+        importing = false;
+        renderList();
+        edited();
+      }
+    }
+
+    function addFiles(files) {
+      const selected = Array.from(files);
+      if (!selected.length) return;
+      // 不依赖 MIME：部分设备的本地图片没有 type，由图片解码器判断。
+      return importImages(() => selected.map(blob => ({ blob, name: blob.name || '本地图片' })));
+    }
+
+    async function demoEntries() {
+      const palettes = [
+        ['#ffba8b', '#da648b', '把美好留在这一刻', '日常的小确幸'],
+        ['#63c5bd', '#325e9b', '一起走过的风景', '和喜欢的人一起出发'],
+        ['#b09ade', '#514779', '每一份热爱都闪光', '发现生活里的小惊喜'],
+        ['#ffd887', '#e78482', '愿每一天都有惊喜', '把今天变成珍贵的回忆']
+      ];
+      const canvas = document.createElement('canvas');
+      canvas.width = 1080;
+      canvas.height = 1920;
+      const paint = canvas.getContext('2d');
+      if (!paint) throw new Error('浏览器无法生成示例图');
+      const entries = [];
+      for (const [index, colors] of palettes.entries()) {
+        const gradient = paint.createLinearGradient(0, 0, 1080, 1920);
+        gradient.addColorStop(0, colors[0]);
+        gradient.addColorStop(1, colors[1]);
+        paint.fillStyle = gradient;
+        paint.fillRect(0, 0, 1080, 1920);
+        paint.fillStyle = '#ffffff25';
+        paint.beginPath();
+        paint.arc(900, 440, 360, 0, Math.PI * 2);
+        paint.fill();
+        paint.beginPath();
+        paint.arc(90, 1540, 460, 0, Math.PI * 2);
+        paint.fill();
+        paint.fillStyle = '#ffffff';
+        paint.textAlign = 'center';
+        paint.font = '600 30px sans-serif';
+        paint.fillText('一键成片 · 本地示例', 540, 650);
+        paint.font = 'bold 200px sans-serif';
+        paint.fillText(String(index + 1).padStart(2, '0'), 540, 960);
+        paint.font = 'bold 68px sans-serif';
+        paint.fillText(colors[2], 540, 1130, 940);
+        const blob = await new Promise((resolve, reject) => {
+          canvas.toBlob(result => result ? resolve(result) : reject(new Error('示例图生成失败')), 'image/png');
+        });
+        entries.push({ blob, name: `渐变示例 ${index + 1}.png`, caption: colors[3] });
+      }
+      return entries;
+    }
+
+    function transform(scale, offset) {
+      ctx.translate(frame.width / 2 + offset, frame.height / 2);
+      ctx.scale(scale, scale);
+      ctx.translate(-frame.width / 2, -frame.height / 2);
+    }
+
+    function drawPhoto(index, alpha = 1, scale = 1, offset = 0) {
+      const image = items[index].image;
+      const ratio = Math.max(frame.width / image.naturalWidth, frame.height / image.naturalHeight);
+      const width = image.naturalWidth * ratio;
+      const height = image.naturalHeight * ratio;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      transform(scale, offset);
+      ctx.drawImage(image, (frame.width - width) / 2, (frame.height - height) / 2, width, height);
+      ctx.restore();
+    }
+
+    function drawCaption(index, alpha = 1, offset = 0) {
+      const layout = core.captionLayout(frame, items[index].caption);
+      if (!layout.lines.length || alpha <= 0) return;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(offset, 0);
+      ctx.font = `bold ${layout.fontSize}px ${layout.fontFamily}`;
+      ctx.textAlign = layout.textAlign;
+      ctx.textBaseline = layout.textBaseline;
+      ctx.lineJoin = 'round';
+      ctx.fillStyle = layout.color;
+      ctx.strokeStyle = layout.strokeColor;
+      ctx.lineWidth = layout.strokeWidth * 2;
+      layout.lines.forEach((line, lineIndex) => {
+        const y = layout.y + lineIndex * layout.lineHeight;
+        if (layout.strokeWidth > 0) ctx.strokeText(line, layout.x, y, layout.maxWidth);
+        ctx.fillText(line, layout.x, y, layout.maxWidth);
+      });
+      ctx.restore();
+    }
+
+    function drawFrame(time) {
+      currentTime = Math.max(0, Math.min(time, total));
+      ctx.clearRect(0, 0, frame.width, frame.height);
+      ctx.fillStyle = '#1b3029';
+      ctx.fillRect(0, 0, frame.width, frame.height);
+      if (!items.length) {
+        ctx.fillStyle = '#ecf3e7';
+        ctx.font = 'bold 48px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('添加照片，让回忆动起来', frame.width / 2, frame.height / 2, frame.width * 0.84);
+        return;
+      }
+      // 重叠区间先取尚未结束的前图，才能完整画出它与下一张的转场。
+      const found = timeline.findIndex(clip => currentTime < clip.end);
+      const index = found < 0 ? items.length - 1 : found;
+      const clip = timeline[index];
+      const progress = core.transitionProgress(currentTime, clip.transitionStart, clip.transitionEnd);
+      if (index === items.length - 1 || progress <= 0) {
+        drawPhoto(index);
+        drawCaption(index);
+        return;
+      }
+      const modes = core.TRANSITIONS.filter(mode => mode !== '自动');
+      const mode = frame.transition === '自动' ? modes[index % modes.length] : frame.transition;
+      if (mode === '左右滑') {
+        const direction = index % 2 === 0 ? 1 : -1;
+        const outgoing = -direction * frame.width * progress;
+        const incoming = direction * frame.width * (1 - progress);
+        drawPhoto(index, 1, 1, outgoing);
+        drawPhoto(index + 1, 1, 1, incoming);
+        drawCaption(index, 1, outgoing);
+        drawCaption(index + 1, 1, incoming);
+      } else {
+        const zoom = mode === '推近';
+        drawPhoto(index, 1, zoom ? 1 + 0.12 * progress : 1);
+        // 下一张叠在不透明前图上，避免两张同时降 alpha 导致中途变黑。
+        drawPhoto(index + 1, progress, zoom ? 1 + 0.16 * (1 - progress) : 1);
+        drawCaption(index, 1 - progress);
+        drawCaption(index + 1, progress);
+      }
+    }
+
+    async function prepareMusic() {
+      const file = musicFile;
+      if (!file) return null;
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContext) throw new Error('当前浏览器不支持音乐混音，请移除音乐后重试');
+      if (!audioContext) audioContext = new AudioContext();
+      // 点击处理函数内立即恢复音频上下文，保留用户手势授权。
+      await audioContext.resume();
+      if (!musicCache || musicCache.file !== file) {
+        musicCache = { file, promise: file.arrayBuffer().then(data => audioContext.decodeAudioData(data)) };
+      }
+      let buffer;
+      try { buffer = await musicCache.promise; } catch (_) {
+        if (musicCache && musicCache.file === file) musicCache = null;
+        throw new Error('音乐无法解码，请换一个音频文件或移除音乐');
+      }
+      if (audioContext.state !== 'running') throw new Error('音频未能启动，请再次点击播放或导出');
+      return { context: audioContext, buffer };
+    }
+
+    function playMusic(music, destination) {
+      if (!music) return null;
+      const source = music.context.createBufferSource();
+      source.buffer = music.buffer;
+      source.loop = true;
+      source.connect(destination || music.context.destination);
+      source.start();
+      return source;
+    }
+
+    async function previewClip() {
+      if (importing || exporting || !items.length) return;
+      if (preview) {
+        stopPreview();
+        say('预览已停止。');
+        return;
+      }
+      const session = { raf: 0, source: null };
+      preview = session;
+      controls();
+      say('正在准备预览…');
+      try {
+        const music = await prepareMusic();
+        if (preview !== session) return;
+        session.source = playMusic(music);
+        const started = performance.now();
+        say(`正在预览，共 ${total.toFixed(1)} 秒。`);
+        const tick = now => {
+          if (preview !== session) return;
+          try {
+            const time = Math.min((now - started) / 1000, total);
+            drawFrame(time);
+            if (time >= total) {
+              stopPreview();
+              say('预览结束，可以导出视频了。');
+            } else session.raf = requestAnimationFrame(tick);
+          } catch (error) {
+            stopPreview();
+            say(`预览失败：${error.message}`);
+          }
+        };
+        drawFrame(0);
+        session.raf = requestAnimationFrame(tick);
+      } catch (error) {
+        if (preview === session) {
+          stopPreview();
+          say(`预览失败：${error.message}`);
+        }
+      }
+    }
+
+    function setProgress(value) {
+      ui.exportProgress.value = value;
+      ui.exportProgress.textContent = `${Math.floor(value)}%`;
+      ui.exportProgress.setAttribute('aria-valuetext', `${Math.floor(value)}%`);
+    }
+
+    async function exportClip() {
+      if (importing || exporting || !items.length) return;
+      if (!ui.stage.captureStream || !window.MediaRecorder) {
+        say('当前浏览器不支持视频录制，请使用支持 Canvas 录制与 MediaRecorder 的浏览器。');
+        return;
+      }
+      const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+        .find(type => window.MediaRecorder.isTypeSupported(type));
+      if (!mimeType) {
+        say('当前浏览器不支持导出 WebM 视频，请换用支持 WebM 录制的浏览器。');
+        return;
+      }
+      stopPreview();
+      exporting = true;
+      clearDownload();
+      controls();
+      say('正在准备本地导出…');
+      const session = { recorder: null, stream: null, destination: null, source: null, timer: 0 };
+      recording = session;
+      try {
+        const music = await prepareMusic();
+        drawFrame(0);
+        session.stream = ui.stage.captureStream(FPS);
+        if (music) {
+          session.destination = music.context.createMediaStreamDestination();
+          session.destination.stream.getAudioTracks().forEach(track => session.stream.addTrack(track));
+        }
+        const chunks = [];
+        const recorder = new window.MediaRecorder(session.stream, { mimeType, videoBitsPerSecond: 6000000 });
+        session.recorder = recorder;
+        await new Promise((resolve, reject) => {
+          let failure = null;
+          recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+          recorder.onerror = event => {
+            failure = event.error || new Error('录制器出错');
+            reject(failure);
+          };
+          recorder.onstop = () => {
+            if (failure) reject(failure);
+            else resolve();
+          };
+          recorder.start(250);
+          session.source = playMusic(music, session.destination);
+          const started = performance.now();
+          say(`正在导出 ${total.toFixed(1)} 秒视频，请保持页面打开…`);
+          const tick = () => {
+            try {
+              const time = Math.min((performance.now() - started) / 1000, total);
+              drawFrame(time);
+              setProgress(Math.min(99, time / total * 100));
+              if (time >= total) {
+                stopSource(session.source);
+                session.source = null;
+                // 给 captureStream 留一帧时间采集最后一张，随后等待最终数据块。
+                session.timer = setTimeout(() => {
+                  try { if (recorder.state !== 'inactive') recorder.stop(); } catch (error) { reject(error); }
+                }, Math.ceil(2000 / FPS));
+              } else session.timer = setTimeout(tick, 1000 / FPS);
+            } catch (error) { reject(error); }
+          };
+          tick();
+        });
+        const blob = new Blob(chunks, { type: recorder.mimeType || mimeType });
+        if (!blob.size) throw new Error('未录到视频内容，请重试');
+        downloadURL = URL.createObjectURL(blob);
+        ui.downloadLink.href = downloadURL;
+        ui.downloadLink.download = `一键成片-${frame.id}-${Date.now()}.webm`;
+        ui.downloadLink.textContent = `下载视频到设备（${(blob.size / 1024 / 1024).toFixed(1)} MB）`;
+        ui.downloadLink.hidden = false;
+        setProgress(100);
+        say('导出完成！点击下载视频。照片和音乐全程只在本机处理。');
+      } catch (error) {
+        setProgress(0);
+        say(`导出失败：${error.message || '请重试'}`);
+      } finally {
+        clearTimeout(session.timer);
+        stopSource(session.source);
+        if (session.recorder && session.recorder.state !== 'inactive') {
+          try { session.recorder.stop(); } catch (_) { /* 失败时仍需回收轨道。 */ }
+        }
+        if (session.stream) session.stream.getTracks().forEach(track => track.stop());
+        if (session.destination) {
+          session.destination.disconnect();
+          session.destination.stream.getTracks().forEach(track => track.stop());
+        }
+        recording = null;
+        exporting = false;
+        controls();
+      }
+    }
+
+    ui.imageInput.addEventListener('change', () => {
+      const files = Array.from(ui.imageInput.files);
+      ui.imageInput.value = '';
+      addFiles(files);
+    });
+    let dragDepth = 0;
+    ui.dropZone.addEventListener('dragenter', event => {
+      event.preventDefault();
+      if (!importing && !exporting) {
+        dragDepth++;
+        ui.dropZone.classList.add('is-dragover');
+      }
+    });
+    ui.dropZone.addEventListener('dragover', event => {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = importing || exporting ? 'none' : 'copy';
+    });
+    ui.dropZone.addEventListener('dragleave', event => {
+      event.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth) ui.dropZone.classList.remove('is-dragover');
+    });
+    ui.dropZone.addEventListener('drop', event => {
+      event.preventDefault();
+      dragDepth = 0;
+      ui.dropZone.classList.remove('is-dragover');
+      if (event.dataTransfer) addFiles(event.dataTransfer.files);
+    });
+    // 拖出投放区时也阻止浏览器直接打开本地文件。
+    ['dragover', 'drop'].forEach(name => window.addEventListener(name, event => { event.preventDefault(); }));
+    ui.demoBtn.addEventListener('click', () => importImages(demoEntries));
+    ui.transitionSelect.addEventListener('change', () => {
+      if (importing || exporting) return;
+      frame.transition = ui.transitionSelect.value;
+      edited();
+      say(`已选择${frame.transition === '自动' ? '自动轮换' : frame.transition}转场。`);
+    });
+    ui.musicInput.addEventListener('change', () => {
+      if (importing || exporting) return;
+      const selected = ui.musicInput.files[0];
+      if (!selected) return;
+      musicFile = selected;
+      musicCache = null;
+      removeMusic.hidden = false;
+      if (musicHelp) musicHelp.textContent = `已选择：${selected.name}。音乐较短时自动循环。`;
+      edited();
+      say(`已选择音乐「${selected.name}」，预览和导出时会加入。`);
+    });
+    removeMusic.addEventListener('click', () => {
+      if (importing || exporting) return;
+      musicFile = musicCache = null;
+      ui.musicInput.value = '';
+      removeMusic.hidden = true;
+      if (musicHelp) musicHelp.textContent = '从设备里选一首音乐，不选也能制作。';
+      edited();
+      say('已移除背景音乐。');
+    });
+    ui.previewBtn.addEventListener('click', previewClip);
+    ui.exportBtn.addEventListener('click', exportClip);
+    window.addEventListener('pagehide', event => {
+      stopPreview();
+      if (recording) {
+        clearTimeout(recording.timer);
+        stopSource(recording.source);
+        recording.source = null;
+        if (recording.recorder && recording.recorder.state !== 'inactive') recording.recorder.stop();
+        if (recording.stream) recording.stream.getTracks().forEach(track => track.stop());
+      }
+      if (event.persisted) return;
+      items.forEach(item => URL.revokeObjectURL(item.url));
+      if (downloadURL) URL.revokeObjectURL(downloadURL);
+      if (audioContext) audioContext.close().catch(() => {});
+    });
+
+    generateTemplates();
+    applyTemplate(core.TEMPLATES[0], false);
   }
-};
 
-function settings() {
-  const [w, h] = $('sizeSel').value.split('x').map(Number);
-  const start = Math.max(0, +$('startSec').value || 0);
-  let end = +$('endSec').value || 0;
-  if (audioEl && isFinite(audioEl.duration)) {
-    if (!end || end > audioEl.duration) end = audioEl.duration;
-  }
-  const total = audioFile ? Math.max(0.5, end - start)
-                          : images.length * Math.max(1, +$('perSec').value || 5);
-  return {
-    w, h, start, end, total,
-    fade: +$('fadeSec').value || 0,
-    zoom: $('zoomChk').checked,
-    title: $('titleText').value.trim()
-  };
-}
-
-/* ---------- 画一帧 ---------- */
-function drawCover(img, alpha, scale) {
-  const cw = canvas.width, ch = canvas.height;
-  const base = Math.max(cw / img.width, ch / img.height) * scale;
-  const dw = img.width * base, dh = img.height * base;
-  ctx.globalAlpha = alpha;
-  ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
-  ctx.globalAlpha = 1;
-}
-function drawFrame(t) {
-  const s = settings();
-  if (canvas.width !== s.w || canvas.height !== s.h) { canvas.width = s.w; canvas.height = s.h; }
-  ctx.fillStyle = '#171410'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  if (!images.length) {
-    ctx.fillStyle = 'rgba(255,255,255,.6)';
-    ctx.font = Math.round(canvas.width * 0.045) + 'px system-ui';
-    ctx.textAlign = 'center';
-    ctx.fillText('拖几张图片进来，这里就是预览', canvas.width / 2, canvas.height / 2);
-    return;
-  }
-  const plan = ClipCore.planSegments(images.length, s.total, s.fade);
-  ClipCore.frameState(t, plan).forEach(f =>
-    drawCover(images[f.index].img, f.alpha, ClipCore.zoomScale(f.progress, s.zoom)));
-  if (s.title) {
-    ctx.fillStyle = 'rgba(0,0,0,.35)';
-    const bh = canvas.height * 0.09;
-    ctx.fillRect(0, canvas.height - bh, canvas.width, bh);
-    ctx.fillStyle = '#fff';
-    ctx.font = '600 ' + Math.round(canvas.width * 0.042) + 'px system-ui';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(s.title, canvas.width / 2, canvas.height - bh / 2);
-  }
-}
-$('sizeSel').onchange = () => drawFrame(0);
-$('titleText').oninput = () => drawFrame(0);
-drawFrame(0);
-
-/* ---------- 播放（预览 / 导出共用） ---------- */
-function ensureAudioGraph() {
-  if (!audioEl || audioCtx) return;
-  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  const src = audioCtx.createMediaElementSource(audioEl);
-  gainNode = audioCtx.createGain();
-  streamDest = audioCtx.createMediaStreamDestination();
-  src.connect(gainNode);
-  gainNode.connect(audioCtx.destination);
-  gainNode.connect(streamDest);
-}
-
-function play(onDone, recorder) {
-  const s = settings();
-  if (!images.length) { setStatus('先拖几张图片进来，或者点「用示例图」。'); return; }
-  playing = true;
-  const t0 = performance.now();
-  if (audioEl) {
-    ensureAudioGraph();
-    audioCtx.resume();
-    audioEl.currentTime = s.start;
-    audioEl.play();
-  }
-  const tick = now => {
-    if (!playing) return;
-    const t = (now - t0) / 1000;
-    if (t >= s.total) { stop(); onDone && onDone(); return; }
-    drawFrame(t);
-    if (gainNode) gainNode.gain.value = ClipCore.audioGain(t, s.total, 1.5, 2.5);
-    $('progress').hidden = false;
-    $('progress').value = t / s.total;
-    setStatus((recorder ? '导出中 ' : '预览中 ') +
-      ClipCore.formatTime(t) + ' / ' + ClipCore.formatTime(s.total));
-    rafId = requestAnimationFrame(tick);
-  };
-  rafId = requestAnimationFrame(tick);
-}
-function stop() {
-  playing = false;
-  cancelAnimationFrame(rafId);
-  if (audioEl) audioEl.pause();
-  $('progress').hidden = true;
-  $('previewBtn').disabled = $('exportBtn').disabled = false;
-}
-function setStatus(msg) { $('status').textContent = msg; }
-
-$('previewBtn').onclick = () => {
-  if (playing) { stop(); setStatus('已停止预览。'); return; }
-  play(() => setStatus('预览完了，满意就点导出。'));
-};
-
-$('exportBtn').onclick = () => {
-  if (!images.length) { setStatus('先拖几张图片进来，或者点「用示例图」。'); return; }
-  if (!mime) { setStatus('这个浏览器不支持导出，换 Chrome 打开再试。'); return; }
-  $('downloadWrap').innerHTML = '';
-  $('previewBtn').disabled = $('exportBtn').disabled = true;
-
-  const stream = canvas.captureStream(30);
-  if (audioEl) {
-    ensureAudioGraph();
-    streamDest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
-  }
-  const chunks = [];
-  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
-  recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
-  recorder.onstop = () => {
-    const ext = mime.includes('mp4') ? 'mp4' : 'webm';
-    const url = URL.createObjectURL(new Blob(chunks, { type: mime }));
-    $('downloadWrap').innerHTML =
-      `<a href="${url}" download="一键成片.${ext}">⬇ 下载视频（${ext.toUpperCase()}）</a>`;
-    setStatus('导完了，点上面的链接下载。');
-  };
-  recorder.start(250);
-  play(() => recorder.stop(), recorder);
-};
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
+  else init();
+})();

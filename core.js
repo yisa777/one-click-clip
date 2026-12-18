@@ -1,92 +1,124 @@
-/*
- * one-click-clip 核心计算：时间均分、淡化、缓推。
- * 纯函数，不碰 DOM，浏览器和 Node 测试共用。
- */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.ClipCore = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.OneClickClipCore = factory();
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+  const TRANSITIONS = Object.freeze(['自动', '淡化', '推近', '左右滑']);
+  const TEMPLATES = Object.freeze([
+    { id: 'moments', name: '朋友圈图集', width: 1080, height: 1920,
+      transition: '淡化', duration: 3,
+      captionStyle: { fontFamily: 'sans-serif', fontSize: 48, color: '#FFFFFF',
+        strokeColor: '#222222', strokeWidth: 3 } },
+    { id: 'event', name: '活动回顾', width: 1080, height: 1920,
+      transition: '左右滑', duration: 2.5,
+      captionStyle: { fontFamily: 'sans-serif', fontSize: 52, color: '#FFFFFF',
+        strokeColor: '#000000', strokeWidth: 4 } },
+    { id: 'product', name: '产品展示', width: 1080, height: 1920,
+      transition: '推近', duration: 4,
+      captionStyle: { fontFamily: 'sans-serif', fontSize: 46, color: '#FFFFFF',
+        strokeColor: '#111111', strokeWidth: 3 } },
+    { id: 'birthday', name: '生日祝福', width: 1080, height: 1920,
+      transition: '淡化', duration: 3.5,
+      captionStyle: { fontFamily: 'sans-serif', fontSize: 56, color: '#FFE6A7',
+        strokeColor: '#713C5B', strokeWidth: 4 } }
+  ].map(function (template) {
+    Object.freeze(template.captionStyle);
+    return Object.freeze(template);
+  }));
 
-  // 把总时长均分给每张图；淡化时长不能超过单张时长的一半
-  function planSegments(count, totalSeconds, fadeSeconds) {
-    if (!count || count < 1) throw new Error('至少需要一张图片');
-    if (!(totalSeconds > 0)) throw new Error('总时长必须大于 0');
-    var per = totalSeconds / count;
-    var fade = clamp(fadeSeconds || 0, 0, per / 2);
-    var segments = [];
-    for (var i = 0; i < count; i++) {
-      segments.push({ index: i, start: i * per, end: (i + 1) * per, duration: per });
+  function finite(value, name) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new TypeError(name + '必须是有限数字');
     }
-    return { count: count, total: totalSeconds, per: per, fade: fade, segments: segments };
   }
 
-  /*
-   * 某个时刻画面上该画哪些图：
-   * 返回 [{index, alpha, progress}]，progress 是这张图自己的进度（用来算缓推缩放）。
-   * 淡化期间返回两张：当前图 alpha 渐减、下一张 alpha 渐增。
-   */
-  function frameState(t, plan) {
-    t = clamp(t, 0, plan.total - 0.0001);
-    var i = Math.min(plan.count - 1, Math.floor(t / plan.per));
-    var seg = plan.segments[i];
-    var progress = clamp((t - seg.start) / seg.duration, 0, 1);
-    var fadeStart = seg.end - plan.fade;
-    if (plan.fade > 0 && i < plan.count - 1 && t >= fadeStart) {
-      var k = clamp((t - fadeStart) / plan.fade, 0, 1);
-      var next = plan.segments[i + 1];
-      return [
-        { index: i, alpha: 1 - k, progress: progress },
-        { index: i + 1, alpha: k, progress: clamp((t - next.start) / next.duration, 0, 1) }
-      ];
+  // 每图时长包含转场；相邻图片重叠，末图没有离场转场。单位：秒。
+  function buildTimeline(imageCount, duration, transitionDuration) {
+    if (!Number.isSafeInteger(imageCount) || imageCount < 0) {
+      throw new RangeError('图片数必须是非负安全整数');
     }
-    return [{ index: i, alpha: 1, progress: progress }];
-  }
-
-  // 缓推缩放：从 1.0 慢慢推到 1+amount；关掉时恒为 1
-  function zoomScale(progress, enabled, amount) {
-    if (!enabled) return 1;
-    return 1 + (amount == null ? 0.08 : amount) * clamp(progress, 0, 1);
-  }
-
-  // 音频淡入淡出增益
-  function audioGain(t, total, fadeIn, fadeOut) {
-    var g = 1;
-    if (fadeIn > 0 && t < fadeIn) g = Math.min(g, t / fadeIn);
-    if (fadeOut > 0 && t > total - fadeOut) g = Math.min(g, Math.max(0, (total - t) / fadeOut));
-    return clamp(g, 0, 1);
-  }
-
-  function formatTime(seconds) {
-    if (!isFinite(seconds) || seconds < 0) seconds = 0;
-    var m = Math.floor(seconds / 60);
-    var s = seconds - m * 60;
-    return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1);
-  }
-
-  // 导出格式：优先 MP4，不支持就退 WebM；都没有返回 null
-  function pickMimeType(isSupported) {
-    var candidates = [
-      'video/mp4;codecs=avc1.640028,mp4a.40.2',
-      'video/mp4',
-      'video/webm;codecs=vp9,opus',
-      'video/webm'
-    ];
-    for (var i = 0; i < candidates.length; i++) {
-      if (isSupported(candidates[i])) return candidates[i];
+    finite(duration, '每图时长');
+    finite(transitionDuration, '转场时长');
+    if (duration <= 0 || transitionDuration < 0 || transitionDuration > duration / 2) {
+      throw new RangeError('每图时长须大于0，转场时长须在0到每图时长的一半之间');
     }
-    return null;
+    const step = duration - transitionDuration;
+    if (imageCount > 0 && !Number.isFinite((imageCount - 1) * step + duration)) {
+      throw new RangeError('时间线总时长超出数值范围');
+    }
+    return Array.from({ length: imageCount }, function (_, index) {
+      const start = index * step;
+      const end = start + duration;
+      return { index: index, start: start, end: end,
+        transitionStart: index < imageCount - 1 ? end - transitionDuration : end,
+        transitionEnd: end };
+    });
   }
 
-  return {
-    clamp: clamp,
-    planSegments: planSegments,
-    frameState: frameState,
-    zoomScale: zoomScale,
-    audioGain: audioGain,
-    formatTime: formatTime,
-    pickMimeType: pickMimeType
-  };
+  // 线性进度，区间外钳制到0或1；零时长在起点瞬间完成。
+  function transitionProgress(time, start, end) {
+    finite(time, '当前时间');
+    finite(start, '转场开始时间');
+    finite(end, '转场结束时间');
+    if (end < start) throw new RangeError('结束时间不能早于开始时间');
+    if (end === start) return time < start ? 0 : 1;
+    // 先比较端点，避免极大时间值相减溢出。
+    if (time <= start) return 0;
+    if (time >= end) return 1;
+    const span = end - start;
+    return Number.isFinite(span)
+      ? (time - start) / span
+      : (time / 2 - start / 2) / (end / 2 - start / 2);
+  }
+
+  // frame可直接传模板；字幕按每个Unicode码点占一字宽保守估算。
+  function captionLayout(frame, caption) {
+    if (!frame || typeof frame !== 'object') throw new TypeError('画幅必须是对象');
+    finite(frame.width, '画幅宽度');
+    finite(frame.height, '画幅高度');
+    if (frame.width <= 0 || frame.height <= 0) throw new RangeError('画幅宽高须大于0');
+    if (typeof caption !== 'string') throw new TypeError('字幕必须是字符串');
+    const style = Object.assign({}, TEMPLATES[0].captionStyle, frame.captionStyle);
+    finite(style.fontSize, '字幕字号');
+    finite(style.strokeWidth, '字幕描边');
+    if (style.fontSize <= 0 || style.strokeWidth < 0) {
+      throw new RangeError('字幕字号须大于0，描边须不小于0');
+    }
+    const scale = Math.min(frame.width / 1080, frame.height / 1920);
+    const maxWidth = frame.width * 0.84;
+    // 限制极大自定义字号，保证三行字幕仍在底部安全区内。
+    const fontSize = Math.min(style.fontSize * scale, frame.height * 0.06, maxWidth);
+    const lineHeight = fontSize * 1.35;
+    const columns = Math.max(1, Math.floor(maxWidth / fontSize));
+    const lines = [];
+    let truncated = false;
+    if (caption.length > 0) {
+      const paragraphs = caption.replace(/\r\n?/g, '\n').split('\n');
+      outer: for (const paragraph of paragraphs) {
+        const chars = Array.from(paragraph);
+        for (let offset = 0; offset < Math.max(1, chars.length); offset += columns) {
+          if (lines.length === 3) { truncated = true; break outer; }
+          lines.push(chars.slice(offset, offset + columns).join(''));
+        }
+      }
+    }
+    if (truncated) {
+      lines[2] = Array.from(lines[2]).slice(0, columns - 1).join('') + '…';
+    }
+    return { text: caption, lines: lines, truncated: truncated,
+      fontSize: fontSize, fontFamily: style.fontFamily, color: style.color,
+      strokeColor: style.strokeColor, strokeWidth: style.strokeWidth * scale,
+      x: frame.width / 2, y: frame.height * 0.88 - lines.length * lineHeight,
+      lineHeight: lineHeight, maxWidth: maxWidth,
+      textAlign: 'center', textBaseline: 'top' };
+  }
+
+  return Object.freeze({ TEMPLATES: TEMPLATES, TRANSITIONS: TRANSITIONS,
+    buildTimeline: buildTimeline, transitionProgress: transitionProgress,
+    captionLayout: captionLayout });
 });

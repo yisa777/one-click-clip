@@ -1,73 +1,140 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>一键成片 · 图片+音乐段落 → 竖屏视频</title>
-<meta name="description" content="打开网页就能用：拖入图片和一首歌，填起止秒数，一键导出竖屏视频。素材不上传，全部在浏览器本地处理。">
-<link rel="stylesheet" href="style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="选照片、配音乐，把日常变成一支小短片。">
+  <title>一键成片 · 把照片变成小短片</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./core.js" defer></script>
+  <script src="./app.js" defer></script>
 </head>
 <body>
-<header>
-  <h1>一键成片</h1>
-  <p>就是为小白和图省事的人做的：不用学剪辑、不用注册、不用装软件。拖几张图、选一段音乐、填起止秒数，一键出竖屏视频。素材不上传，全部在你自己的浏览器里处理。</p>
-</header>
+  <a class="skip-link" href="#main">跳到制作区</a>
+  <header class="site-header page-width">
+    <a class="brand" href="./index.html" aria-label="一键成片首页">
+      <span class="brand-mark" aria-hidden="true">▶</span>
+      <span>一键成片</span>
+    </a>
+    <span class="header-note">给生活，按下播放键</span>
+  </header>
 
-<main>
-  <section class="panel">
-    <h2>1. 图片</h2>
-    <div id="drop" class="drop">
-      把图片拖到这里，或<label class="link">点这里选择<input id="imgInput" type="file" accept="image/*" multiple hidden></label>
-      <div class="hint">顺序就是播放顺序；没有图片想先试试？<button id="sampleBtn" type="button">用示例图</button></div>
-    </div>
-    <ul id="thumbs" class="thumbs"></ul>
+  <main id="main" class="page-width">
+    <section class="hero" aria-labelledby="page-title">
+      <span class="eyebrow">不懂剪辑，也能轻松开始</span>
+      <h1 id="page-title">一键成片<span class="title-dot">。</span></h1>
+      <p class="hero-description">选几张照片，配一段音乐，把喜欢的瞬间变成小短片。</p>
+      <ol class="quick-steps" aria-label="制作流程">
+        <li><span>1</span> 选模板</li>
+        <li><span>2</span> 放照片</li>
+        <li><span>3</span> 预览并导出</li>
+      </ol>
+    </section>
 
-    <h2>2. 音乐（可选）</h2>
-    <label class="link">选择音频文件<input id="audioInput" type="file" accept="audio/*" hidden></label>
-    <span id="audioName" class="hint">还没选，不选就是静默视频</span>
-    <div class="row">
-      <label>从第 <input id="startSec" type="number" min="0" step="0.1" value="0"> 秒</label>
-      <label>到第 <input id="endSec" type="number" min="0" step="0.1" value="0"> 秒</label>
-      <span class="hint">填 0 表示用到结尾；这段时间会均分给每张图</span>
-    </div>
-    <div class="row" id="perRow">
-      <label>没音乐时，每张图停留 <input id="perSec" type="number" min="1" step="0.5" value="5"> 秒</label>
-    </div>
+    <div class="workspace">
+      <div class="editor">
+        <section class="panel" aria-labelledby="template-title">
+          <div class="section-heading">
+            <span class="step-number" aria-hidden="true">01</span>
+            <div><h2 id="template-title">先选一个喜欢的模板</h2><p>选好风格，照片就有了故事感。</p></div>
+          </div>
+          <!-- data-template 对应 OneClickClipCore.TEMPLATES 中的 id。 -->
+          <div id="templates" class="templates" role="group" aria-label="选择视频模板">
+            <button type="button" class="template-btn selected" data-template="moments" aria-pressed="true">
+              <span class="template-art art-moments" aria-hidden="true"><span>日常 / 记录</span></span>
+              <strong>朋友圈图集</strong><small>让日常闪闪发光</small>
+            </button>
+            <button type="button" class="template-btn" data-template="event" aria-pressed="false">
+              <span class="template-art art-event" aria-hidden="true"><span>相聚 / 回忆</span></span>
+              <strong>活动回顾</strong><small>重温热闹的时刻</small>
+            </button>
+            <button type="button" class="template-btn" data-template="product" aria-pressed="false">
+              <span class="template-art art-product" aria-hidden="true"><span>好物 / 分享</span></span>
+              <strong>产品展示</strong><small>好东西，认真介绍</small>
+            </button>
+            <button type="button" class="template-btn" data-template="birthday" aria-pressed="false">
+              <span class="template-art art-birthday" aria-hidden="true"><span>心意 / 祝福</span></span>
+              <strong>生日祝福</strong><small>送一份特别的心意</small>
+            </button>
+          </div>
+        </section>
 
-    <h2>3. 效果</h2>
-    <div class="row">
-      <label>画幅
-        <select id="sizeSel">
-          <option value="1080x1920" selected>竖屏 1080×1920</option>
-          <option value="1080x1080">方形 1080×1080</option>
-          <option value="1920x1080">横屏 1920×1080</option>
-        </select>
-      </label>
-      <label>淡化 <input id="fadeSec" type="number" min="0" step="0.1" value="1"> 秒</label>
-      <label><input id="zoomChk" type="checkbox" checked> 图片缓推</label>
-    </div>
-    <div class="row">
-      <label>标题字（可选，留空不加）<input id="titleText" type="text" placeholder="比如：旷野中唯一的力量"></label>
-    </div>
+        <section class="panel" aria-labelledby="images-title">
+          <div class="section-heading">
+            <span class="step-number" aria-hidden="true">02</span>
+            <div><h2 id="images-title">放进你的照片</h2><p>可以一次选择多张，再给照片写句话。</p></div>
+          </div>
+          <div id="dropZone" class="drop-zone">
+            <label class="drop-label" for="imageInput">
+              <svg class="upload-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="6" y="9" width="36" height="30" rx="6"/><circle cx="17" cy="19" r="3"/><path d="m8 34 10-9 7 6 7-10 10 13"/>
+              </svg>
+              <strong>点这里选照片，或把照片拖进来</strong>
+              <span class="helper" id="image-help">支持选择多张图片，手机也能直接选相册</span>
+              <span class="button button-primary choose-images" aria-hidden="true">＋ 选择照片</span>
+            </label>
+            <input id="imageInput" class="visually-hidden" type="file" multiple accept="image/*" aria-describedby="image-help">
+          </div>
+          <div class="image-list-heading"><h3>照片与字幕</h3><span class="helper">字幕可以不填</span></div>
+          <div id="imageList" class="image-list" aria-label="已选照片与字幕"></div>
+          <p class="image-empty helper">还没有照片，添加后会在这里显示缩略图和字幕输入框。</p>
+          <!-- app.js 可克隆此模板，设置图片 src 和 alt，并为字幕绑定唯一 id。 -->
+          <template id="imageItemTemplate">
+            <div class="image-item">
+              <img class="image-thumbnail" alt="所选照片缩略图" width="80" height="80">
+              <label class="caption-field">
+                <span>给这张照片写句话</span>
+                <input class="caption-input" name="caption" type="text" placeholder="比如：把美好留在这一刻">
+              </label>
+            </div>
+          </template>
+          <div class="demo-row"><span class="helper">还没想好用哪些照片？</span><button id="demoBtn" class="button button-secondary" type="button">用示例图试一试</button></div>
+        </section>
 
-    <h2>4. 预览与导出</h2>
-    <div class="row">
-      <button id="previewBtn" type="button">▶ 预览</button>
-      <button id="exportBtn" type="button" class="primary">⬇ 一键导出视频</button>
-      <span id="status" class="hint"></span>
+        <section class="panel" aria-labelledby="settings-title">
+          <div class="section-heading">
+            <span class="step-number" aria-hidden="true">03</span>
+            <div><h2 id="settings-title">加一点氛围</h2><p>音乐随心选，转场交给模板也可以。</p></div>
+          </div>
+          <div class="settings-grid">
+            <div class="field">
+              <label for="musicInput">背景音乐 <span class="optional">选填</span></label>
+              <input id="musicInput" type="file" accept="audio/*" aria-describedby="music-help">
+              <p id="music-help" class="helper">从设备里选一首音乐，不选也能制作。</p>
+            </div>
+            <div class="field">
+              <label for="transitionSelect">照片怎么切换</label>
+              <select id="transitionSelect" aria-describedby="transition-help">
+                <option value="自动" selected>自动</option>
+                <option value="淡化">淡化</option>
+                <option value="推近">推近</option>
+                <option value="左右滑">左右滑</option>
+              </select>
+              <p id="transition-help" class="helper">不确定怎么选？保留“自动”就好。</p>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel preview-panel" aria-labelledby="preview-title">
+        <div class="preview-heading"><h2 id="preview-title">你的专属短片</h2><span class="format-tag">9:16 竖屏</span></div>
+        <p class="helper" id="preview-help">照片准备好后，先看看效果。</p>
+        <button id="previewBtn" class="button button-secondary button-block" type="button"><span aria-hidden="true">▶</span> 预览短片</button>
+        <div class="stage-frame">
+          <canvas id="stage" width="1080" height="1920" role="img" aria-label="竖屏短片预览画面" aria-describedby="preview-help">你的浏览器暂不支持画面预览，请使用支持 Canvas 的浏览器。</canvas>
+        </div>
+        <button id="exportBtn" class="button button-primary button-block" type="button"><span aria-hidden="true">↓</span> 导出视频</button>
+        <div class="export-state">
+          <label for="exportProgress" class="helper">视频导出进度</label>
+          <progress id="exportProgress" value="0" max="100" aria-label="视频导出进度">0%</progress>
+        </div>
+        <a id="downloadLink" class="button button-secondary button-block" download hidden>下载视频到设备</a>
+        <p id="status" class="status" role="status" aria-live="polite" aria-atomic="true">先选一个模板，再添加照片，开始你的第一支短片。</p>
+        <noscript><p class="status">请开启浏览器的 JavaScript，以使用预览和导出功能。</p></noscript>
+      </section>
     </div>
-    <progress id="progress" value="0" max="1" hidden></progress>
-    <p class="hint">导出是实时渲染：35 秒的视频大约要等 35 秒。Chrome 可直接导出 MP4，其他浏览器可能导出 WebM，页面会如实告诉你。</p>
-    <p id="downloadWrap"></p>
-  </section>
-
-  <section class="stage">
-    <canvas id="canvas" width="1080" height="1920"></canvas>
-  </section>
-</main>
-
-<footer>开源小工具 · 素材不出本机 · <span id="mimeInfo"></span></footer>
-<script src="core.js"></script>
-<script src="app.js"></script>
+  </main>
+  <footer class="site-footer page-width">每个平凡瞬间，都值得好好收藏。</footer>
 </body>
 </html>
