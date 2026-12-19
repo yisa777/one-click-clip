@@ -41,6 +41,17 @@ test('转场列表完整，公共配置不可被意外改写', function () {
   assert.throws(() => { core.TEMPLATES[0].captionStyle.fontSize = 1; }, TypeError);
 });
 
+test('导出格式候选顺序和文件后缀固定，错误格式会拒绝', function () {
+  assert.deepEqual(core.exportMimeCandidates('mp4'), ['video/mp4;codecs=avc1,mp4a', 'video/mp4']);
+  assert.deepEqual(core.exportMimeCandidates('webm'), [
+    'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'
+  ]);
+  assert.equal(core.exportFileExtension('mp4'), 'mp4');
+  assert.equal(core.exportFileExtension('webm'), 'webm');
+  assert.throws(() => core.exportMimeCandidates('avi'), RangeError);
+  assert.throws(() => core.exportFileExtension('avi'), RangeError);
+});
+
 test('时间线按重叠转场计算起止，末图无离场转场', function () {
   assert.deepEqual(core.buildTimeline(3, 3, 1), [
     { index: 0, start: 0, end: 3, transitionStart: 2, transitionEnd: 3 },

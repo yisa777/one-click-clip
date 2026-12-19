@@ -6,7 +6,8 @@
     const ids = ['templates', 'dropZone', 'imageInput', 'imageList',
       'imageItemTemplate', 'musicInput', 'transitionSelect', 'demoBtn',
       'linkInput', 'linkImportBtn', 'previewBtn', 'exportBtn', 'stage',
-      'exportProgress', 'downloadLink', 'status'];
+      'exportProgress', 'downloadLink', 'status', 'formatMp4', 'formatWebm',
+      'draftStatus', 'draftBanner', 'resumeDraftBtn', 'restartBtn'];
     const ui = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
     if (ids.some(id => !ui[id])) return;
     const say = message => { ui.status.textContent = message; };
@@ -18,6 +19,10 @@
     }
 
     const FPS = 30;
+    const DRAFT_META_KEY = 'one-click-clip-draft-meta-v1';
+    const DRAFT_DB_NAME = 'one-click-clip-drafts';
+    const DRAFT_DB_VERSION = 1;
+    const DRAFT_STORE = 'photos';
     const items = [];
     let nextId = 0;
     let frame;
@@ -32,6 +37,12 @@
     let musicFile = null;
     let audioContext = null;
     let musicCache = null;
+    let draftSaveTimer = 0;
+    let draftSaveChain = Promise.resolve();
+    let draftMessageTimer = 0;
+    let suppressDraftSave = true;
+    let draftDecisionPending = true;
+    let dragState = null;
     const previewHelp = document.getElementById('preview-help');
     const musicHelp = document.getElementById('music-help');
     const emptyHint = document.querySelector('.image-empty');
@@ -42,6 +53,174 @@
     removeMusic.textContent = '移除音乐';
     removeMusic.hidden = true;
     ui.musicInput.insertAdjacentElement('afterend', removeMusic);
+
+    function selectedOutputFormat() {
+      return ui.formatWebm.checked ? 'webm' : 'mp4';
+    }
+
+    function setOutputFormat(format) {
+      ui.formatMp4.checked = format !== 'webm';
+      ui.formatWebm.checked = format === 'webm';
+    }
+
+    function flashDraftSaved() {
+      clearTimeout(draftMessageTimer);
+      ui.draftStatus.textContent = '已保存草稿';
+      draftMessageTimer = setTimeout(() => { ui.draftStatus.textContent = ''; }, 2200);
+    }
+
+    function openDraftDb() {
+      if (!window.indexedDB) return Promise.reject(new Error('当前浏览器不支持草稿保存'));
+      return new Promise((resolve, reject) => {
+        const request = window.indexedDB.open(DRAFT_DB_NAME, DRAFT_DB_VERSION);
+        request.onupgradeneeded = () => {
+          if (!request.result.objectStoreNames.contains(DRAFT_STORE)) {
+            request.result.createObjectStore(DRAFT_STORE, { keyPath: 'key' });
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error('草稿存储打开失败'));
+      });
+    }
+
+    function draftMeta() {
+      return {
+        version: 1,
+        savedAt: Date.now(),
+        frameId: frame.id,
+        transition: frame.transition,
+        exportFormat: selectedOutputFormat(),
+        items: items.map(item => ({ key: item.draftKey, name: item.name, caption: item.caption }))
+      };
+    }
+
+    function clearDraftStorage() {
+      try { window.localStorage.removeItem(DRAFT_META_KEY); } catch (_) { /* 隐私模式可能不允许 localStorage。 */ }
+      return openDraftDb().then(db => new Promise(resolve => {
+        const transaction = db.transaction(DRAFT_STORE, 'readwrite');
+        transaction.objectStore(DRAFT_STORE).clear();
+        transaction.oncomplete = () => { db.close(); resolve(); };
+        transaction.onerror = transaction.onabort = () => { db.close(); resolve(); };
+      })).catch(() => {});
+    }
+
+    function saveDraftNow() {
+      if (suppressDraftSave || draftDecisionPending) return Promise.resolve();
+      if (!items.length) return clearDraftStorage();
+      const meta = draftMeta();
+      const photoSnapshot = items.map(item => ({ key: item.draftKey, blob: item.blob }));
+      let metaSaved = false;
+      draftSaveChain = draftSaveChain.then(async () => {
+        const db = await openDraftDb();
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction(DRAFT_STORE, 'readwrite');
+          const store = transaction.objectStore(DRAFT_STORE);
+          store.clear();
+          photoSnapshot.forEach(entry => {
+            if (entry.blob) store.put({ key: entry.key, blob: entry.blob });
+          });
+          transaction.oncomplete = resolve;
+          transaction.onerror = transaction.onabort = () => reject(transaction.error || new Error('照片草稿保存失败'));
+        });
+        db.close();
+        try { window.localStorage.setItem(DRAFT_META_KEY, JSON.stringify(meta)); metaSaved = true; }
+        catch (_) { throw new Error('草稿信息保存失败'); }
+      }).then(() => { if (metaSaved) flashDraftSaved(); })
+        .catch(() => {});
+      return draftSaveChain;
+    }
+
+    function scheduleDraftSave() {
+      if (suppressDraftSave || draftDecisionPending) return;
+      clearTimeout(draftSaveTimer);
+      draftSaveTimer = setTimeout(() => { saveDraftNow(); }, 260);
+    }
+
+    function readDraftMeta() {
+      try {
+        const value = JSON.parse(window.localStorage.getItem(DRAFT_META_KEY) || 'null');
+        return value && Array.isArray(value.items) && value.items.length ? value : null;
+      } catch (_) { return null; }
+    }
+
+    function readDraftPhoto(key) {
+      return openDraftDb().then(db => new Promise((resolve, reject) => {
+        const request = db.transaction(DRAFT_STORE, 'readonly').objectStore(DRAFT_STORE).get(key);
+        request.onsuccess = () => { db.close(); resolve(request.result || null); };
+        request.onerror = () => { db.close(); reject(request.error || new Error('照片草稿读取失败')); };
+      }));
+    }
+
+    function inspectDraft() {
+      const meta = readDraftMeta();
+      if (!meta) {
+        draftDecisionPending = false;
+        suppressDraftSave = false;
+        return null;
+      }
+      ui.draftBanner.hidden = false;
+      return meta;
+    }
+
+    async function resumeDraft(meta) {
+      if (!meta || importing || exporting) return;
+      importing = true;
+      suppressDraftSave = true;
+      controls();
+      say('正在恢复上次的草稿…');
+      try {
+        const restored = [];
+        for (const entry of meta.items) {
+          try {
+            const stored = await readDraftPhoto(entry.key);
+            if (!stored || !stored.blob) continue;
+            const item = await loadImage(stored.blob, entry.name || '草稿照片', entry.caption || '');
+            item.draftKey = entry.key;
+            restored.push(item);
+          } catch (_) { /* 单张照片损坏时跳过，保留其他照片。 */ }
+        }
+        items.splice(0, items.length, ...restored);
+        const template = core.TEMPLATES.find(value => value.id === meta.frameId) || core.TEMPLATES[0];
+        applyTemplate(template, false);
+        frame.transition = core.TRANSITIONS.includes(meta.transition) ? meta.transition : frame.transition;
+        ui.transitionSelect.value = frame.transition;
+        setOutputFormat(meta.exportFormat === 'webm' ? 'webm' : 'mp4');
+        renderList();
+        rebuildTimeline();
+        drawFrame(0);
+        ui.draftBanner.hidden = true;
+        draftDecisionPending = false;
+        suppressDraftSave = false;
+        scheduleDraftSave();
+        say(`草稿已恢复，共 ${items.length} 张照片。音乐需要重新选。`);
+      } catch (_) {
+        say('草稿恢复失败，可以点击“重新开始”清掉旧草稿。');
+      } finally {
+        importing = false;
+        controls();
+      }
+    }
+
+    async function restartProject() {
+      if (importing || exporting) return;
+      suppressDraftSave = true;
+      draftDecisionPending = false;
+      clearTimeout(draftSaveTimer);
+      stopPreview();
+      items.forEach(item => URL.revokeObjectURL(item.url));
+      items.splice(0);
+      musicFile = musicCache = null;
+      ui.musicInput.value = '';
+      removeMusic.hidden = true;
+      if (musicHelp) musicHelp.textContent = '从设备里选一首音乐，不选也能制作。';
+      setOutputFormat('mp4');
+      applyTemplate(core.TEMPLATES[0], false);
+      renderList();
+      ui.draftBanner.hidden = true;
+      await clearDraftStorage();
+      suppressDraftSave = false;
+      say('已清掉旧草稿，可以重新开始。');
+    }
 
     function clearDownload() {
       ui.downloadLink.hidden = true;
@@ -56,13 +235,13 @@
       const busy = importing || exporting;
       document.querySelectorAll('#templates button, #imageList input, #imageList button')
         .forEach(element => { element.disabled = busy; });
-      [ui.imageInput, ui.musicInput, ui.transitionSelect, ui.demoBtn, removeMusic]
+      [ui.imageInput, ui.musicInput, ui.transitionSelect, ui.demoBtn, removeMusic, ui.formatMp4, ui.formatWebm]
         .forEach(element => { element.disabled = busy; });
       [ui.linkInput, ui.linkImportBtn].forEach(element => { element.disabled = busy; });
       ui.previewBtn.disabled = busy || items.length === 0;
       ui.exportBtn.disabled = busy || items.length === 0;
       ui.previewBtn.textContent = preview ? '■ 停止预览' : '▶ 预览短片';
-      ui.exportBtn.textContent = exporting ? '正在导出…' : '↓ 导出视频';
+      ui.exportBtn.textContent = exporting ? '正在导出…' : `↓ 导出视频（${selectedOutputFormat().toUpperCase()}）`;
       ui.dropZone.setAttribute('aria-disabled', String(busy));
       ui.stage.setAttribute('aria-busy', String(exporting));
       if (emptyHint) emptyHint.hidden = items.length > 0;
@@ -97,6 +276,7 @@
       rebuildTimeline();
       drawFrame(0);
       controls();
+      scheduleDraftSave();
     }
 
     function generateTemplates() {
@@ -152,10 +332,89 @@
       if (announce) say(`已应用「${frame.name}」的画幅、转场、每图时长和字幕样式。`);
     }
 
+    function refreshRowNumbers() {
+      Array.from(ui.imageList.children).forEach((row, index) => {
+        const item = items[index];
+        if (!item) return;
+        row.dataset.itemId = String(item.id);
+        row.setAttribute('aria-posinset', String(index + 1));
+        row.setAttribute('aria-setsize', String(items.length));
+        const thumbnail = row.querySelector('img');
+        thumbnail.alt = `第 ${index + 1} 张：${item.name}`;
+        const remove = row.querySelector('.remove-image');
+        if (remove) remove.setAttribute('aria-label', `删除第 ${index + 1} 张照片：${item.name}`);
+        const handle = row.querySelector('[data-drag-handle]');
+        if (handle) handle.setAttribute('aria-label', `按住拖动第 ${index + 1} 张照片排序`);
+      });
+    }
+
+    function orderChanged() {
+      stopPreview();
+      clearDownload();
+      rebuildTimeline();
+      drawFrame(currentTime);
+      refreshRowNumbers();
+      scheduleDraftSave();
+    }
+
+    function finishDrag(event) {
+      if (!dragState || (event && event.pointerId !== dragState.pointerId)) return;
+      const state = dragState;
+      dragState = null;
+      state.row.classList.remove('is-dragging');
+      state.row.style.transform = '';
+      try { state.handle.releasePointerCapture(state.pointerId); } catch (_) { /* 指针可能已经离开页面。 */ }
+      controls();
+      say(`照片顺序已更新，共 ${items.length} 张。`);
+    }
+
+    function attachDrag(row, item) {
+      const handle = row.querySelector('[data-drag-handle]');
+      if (!handle) return;
+      handle.addEventListener('pointerdown', event => {
+        if (importing || exporting || dragState) return;
+        event.preventDefault();
+        handle.setPointerCapture(event.pointerId);
+        dragState = { row, item, handle, pointerId: event.pointerId, startY: event.clientY };
+        row.classList.add('is-dragging');
+        controls();
+      });
+      handle.addEventListener('pointermove', event => {
+        if (!dragState || dragState.pointerId !== event.pointerId) return;
+        event.preventDefault();
+        const row = dragState.row;
+        row.style.transform = `translateY(${event.clientY - dragState.startY}px) scale(1.025) rotate(1deg)`;
+        const rows = Array.from(ui.imageList.children);
+        const over = rows.find(candidate => {
+          if (candidate === row) return false;
+          const rect = candidate.getBoundingClientRect();
+          return event.clientY >= rect.top && event.clientY <= rect.bottom;
+        });
+        if (!over) return;
+        const overRect = over.getBoundingClientRect();
+        const fromIndex = items.indexOf(dragState.item);
+        let targetIndex = rows.indexOf(over);
+        if (event.clientY > overRect.top + overRect.height / 2) targetIndex += 1;
+        if (targetIndex > fromIndex) targetIndex -= 1;
+        if (targetIndex === fromIndex) return;
+        items.splice(fromIndex, 1);
+        items.splice(targetIndex, 0, dragState.item);
+        const reference = ui.imageList.children[targetIndex];
+        if (reference && reference !== row) ui.imageList.insertBefore(row, reference);
+        else ui.imageList.append(row);
+        refreshRowNumbers();
+        orderChanged();
+      });
+      handle.addEventListener('pointerup', finishDrag);
+      handle.addEventListener('pointercancel', finishDrag);
+    }
+
     function renderList() {
       const fragment = document.createDocumentFragment();
       items.forEach((item, index) => {
         const row = ui.imageItemTemplate.content.firstElementChild.cloneNode(true);
+        row.dataset.itemId = String(item.id);
+        row.setAttribute('role', 'listitem');
         const thumbnail = row.querySelector('img');
         thumbnail.src = item.url;
         thumbnail.alt = `第 ${index + 1} 张：${item.name}`;
@@ -169,6 +428,7 @@
           stopPreview();
           clearDownload();
           drawFrame(currentTime);
+          scheduleDraftSave();
         });
         const remove = document.createElement('button');
         remove.type = 'button';
@@ -187,9 +447,11 @@
           say(`已删除照片，剩余 ${items.length} 张。`);
         });
         row.append(remove);
+        attachDrag(row, item);
         fragment.append(row);
       });
       ui.imageList.replaceChildren(fragment);
+      refreshRowNumbers();
     }
 
     function loadImage(blob, name, caption = '') {
@@ -202,7 +464,9 @@
             reject(new Error('图片尺寸无效'));
             return;
           }
-          resolve({ id: ++nextId, image, url, name, caption });
+          const id = ++nextId;
+          resolve({ id, draftKey: `photo-${id}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+            image, url, blob, name, caption });
         };
         image.onerror = () => {
           URL.revokeObjectURL(url);
@@ -548,17 +812,33 @@
       ui.exportProgress.setAttribute('aria-valuetext', `${Math.floor(value)}%`);
     }
 
+    function chooseMimeType(desiredFormat) {
+      const formats = [desiredFormat, desiredFormat === 'mp4' ? 'webm' : 'mp4'];
+      for (const format of formats) {
+        for (const type of core.exportMimeCandidates(format)) {
+          try {
+            if (window.MediaRecorder.isTypeSupported(type)) return { format, mimeType: type, fallback: format !== desiredFormat };
+          } catch (_) { /* 某些浏览器对未知 mimeType 会直接抛错，继续尝试下一个。 */ }
+        }
+      }
+      return null;
+    }
+
     async function exportClip() {
       if (importing || exporting || !items.length) return;
       if (!ui.stage.captureStream || !window.MediaRecorder) {
         say('当前浏览器不支持视频录制，请使用支持 Canvas 录制与 MediaRecorder 的浏览器。');
         return;
       }
-      const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-        .find(type => window.MediaRecorder.isTypeSupported(type));
-      if (!mimeType) {
-        say('当前浏览器不支持导出 WebM 视频，请换用支持 WebM 录制的浏览器。');
+      const desiredFormat = selectedOutputFormat();
+      const choice = chooseMimeType(desiredFormat);
+      if (!choice) {
+        say('当前浏览器暂不支持 MP4 或 WebM 导出，请换一个浏览器重试。');
         return;
+      }
+      if (choice.fallback) {
+        setOutputFormat(choice.format);
+        say(`这个浏览器导不了 ${desiredFormat.toUpperCase()}，已自动换成另一种格式。`);
       }
       stopPreview();
       exporting = true;
@@ -576,7 +856,7 @@
           session.destination.stream.getAudioTracks().forEach(track => session.stream.addTrack(track));
         }
         const chunks = [];
-        const recorder = new window.MediaRecorder(session.stream, { mimeType, videoBitsPerSecond: 6000000 });
+        const recorder = new window.MediaRecorder(session.stream, { mimeType: choice.mimeType, videoBitsPerSecond: 6000000 });
         session.recorder = recorder;
         await new Promise((resolve, reject) => {
           let failure = null;
@@ -610,15 +890,16 @@
           };
           tick();
         });
-        const blob = new Blob(chunks, { type: recorder.mimeType || mimeType });
+        const blob = new Blob(chunks, { type: recorder.mimeType || choice.mimeType });
         if (!blob.size) throw new Error('未录到视频内容，请重试');
         downloadURL = URL.createObjectURL(blob);
         ui.downloadLink.href = downloadURL;
-        ui.downloadLink.download = `一键成片-${frame.id}-${Date.now()}.webm`;
-        ui.downloadLink.textContent = `下载视频到设备（${(blob.size / 1024 / 1024).toFixed(1)} MB）`;
+        const extension = core.exportFileExtension(choice.format);
+        ui.downloadLink.download = `一键成片-${frame.id}-${Date.now()}.${extension}`;
+        ui.downloadLink.textContent = `下载视频（${choice.format.toUpperCase()}） · ${(blob.size / 1024 / 1024).toFixed(1)} MB`;
         ui.downloadLink.hidden = false;
         setProgress(100);
-        say('导出完成！点击下载视频。照片和音乐全程只在本机处理。');
+        say(`${choice.fallback ? `这个浏览器导不了 ${desiredFormat.toUpperCase()}，已自动换成另一种格式。` : ''}导出完成！点击下载视频。照片和音乐全程只在本机处理。`);
       } catch (error) {
         setProgress(0);
         say(`导出失败：${error.message || '请重试'}`);
@@ -677,6 +958,12 @@
       edited();
       say(`已选择${frame.transition === '自动' ? '自动轮换' : frame.transition}转场。`);
     });
+    [ui.formatMp4, ui.formatWebm].forEach(input => input.addEventListener('change', () => {
+      if (importing || exporting) return;
+      controls();
+      scheduleDraftSave();
+      say(`已选择${selectedOutputFormat().toUpperCase()}导出。`);
+    }));
     ui.musicInput.addEventListener('change', () => {
       if (importing || exporting) return;
       const selected = ui.musicInput.files[0];
@@ -696,6 +983,8 @@
     });
     ui.previewBtn.addEventListener('click', previewClip);
     ui.exportBtn.addEventListener('click', exportClip);
+    ui.resumeDraftBtn.addEventListener('click', () => resumeDraft(readDraftMeta()));
+    ui.restartBtn.addEventListener('click', restartProject);
     window.addEventListener('pagehide', event => {
       stopPreview();
       if (recording) {
@@ -713,6 +1002,11 @@
 
     generateTemplates();
     applyTemplate(core.TEMPLATES[0], false);
+    const pendingDraft = inspectDraft();
+    if (!pendingDraft) {
+      draftDecisionPending = false;
+      suppressDraftSave = false;
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });

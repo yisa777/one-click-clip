@@ -9,6 +9,16 @@
   'use strict';
 
   const TRANSITIONS = Object.freeze(['自动', '淡化', '推近', '左右滑']);
+  const EXPORT_FORMATS = Object.freeze({
+    mp4: Object.freeze({
+      label: 'MP4', extension: 'mp4',
+      mimeTypes: Object.freeze(['video/mp4;codecs=avc1,mp4a', 'video/mp4'])
+    }),
+    webm: Object.freeze({
+      label: 'WebM', extension: 'webm',
+      mimeTypes: Object.freeze(['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'])
+    })
+  });
   const TEMPLATES = Object.freeze([
     { id: 'moments', name: '朋友圈图集', width: 1080, height: 1920,
       transition: '淡化', duration: 3,
@@ -66,6 +76,20 @@
       }
     }
     return links;
+  }
+
+  function exportMimeCandidates(format) {
+    if (!Object.prototype.hasOwnProperty.call(EXPORT_FORMATS, format)) {
+      throw new RangeError('导出格式不受支持');
+    }
+    return EXPORT_FORMATS[format].mimeTypes.slice();
+  }
+
+  function exportFileExtension(format) {
+    if (!Object.prototype.hasOwnProperty.call(EXPORT_FORMATS, format)) {
+      throw new RangeError('导出格式不受支持');
+    }
+    return EXPORT_FORMATS[format].extension;
   }
 
   function finite(value, name) {
@@ -155,7 +179,8 @@
       textAlign: 'center', textBaseline: 'top' };
   }
 
-  return Object.freeze({ TEMPLATES: TEMPLATES, TRANSITIONS: TRANSITIONS,
+  return Object.freeze({ TEMPLATES: TEMPLATES, TRANSITIONS: TRANSITIONS, EXPORT_FORMATS: EXPORT_FORMATS,
     buildTimeline: buildTimeline, transitionProgress: transitionProgress,
-    captionLayout: captionLayout, classifyLink: classifyLink, parseLinkList: parseLinkList });
+    captionLayout: captionLayout, classifyLink: classifyLink, parseLinkList: parseLinkList,
+    exportMimeCandidates: exportMimeCandidates, exportFileExtension: exportFileExtension });
 });
